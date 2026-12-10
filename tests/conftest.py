@@ -17,7 +17,35 @@ def _module(name: str, **attrs) -> types.ModuleType:
 
 if "homeassistant" not in sys.modules:
     _module("homeassistant")
-    _module("homeassistant.config_entries", ConfigEntry=object)
+    class _Flow:
+        """Minimaler Ersatz fuer ConfigFlow/OptionsFlow: Ergebnisse als Dicts."""
+
+        def __init_subclass__(cls, domain=None, **kwargs):
+            super().__init_subclass__(**kwargs)
+
+        def async_show_form(self, **kw):
+            return {"type": "form", **kw}
+
+        def async_show_menu(self, **kw):
+            return {"type": "menu", **kw}
+
+        def async_create_entry(self, **kw):
+            return {"type": "create_entry", **kw}
+
+        def async_abort(self, **kw):
+            return {"type": "abort", **kw}
+
+        def _async_current_entries(self):
+            return list(getattr(self, "_entries", []))
+
+    _module(
+        "homeassistant.config_entries",
+        ConfigEntry=object,
+        ConfigFlow=_Flow,
+        ConfigFlowResult=dict,
+        OptionsFlow=_Flow,
+    )
+    _module("homeassistant.const", CONF_NAME="name")
     _module(
         "homeassistant.core",
         CALLBACK_TYPE=object,
@@ -27,6 +55,29 @@ if "homeassistant" not in sys.modules:
         callback=lambda f: f,
     )
     _module("homeassistant.helpers")
+
+    class _Sel:
+        def __init__(self, *args, **kwargs):
+            self.args, self.kwargs = args, kwargs
+
+        def __call__(self, value):  # echte Selektoren sind aufrufbare Validatoren
+            return value
+
+    _module(
+        "homeassistant.helpers.selector",
+        EntitySelector=_Sel,
+        EntitySelectorConfig=_Sel,
+        BooleanSelector=_Sel,
+        NumberSelector=_Sel,
+        NumberSelectorConfig=_Sel,
+        NumberSelectorMode=type("M", (), {"BOX": "box"}),
+        TextSelector=_Sel,
+        SelectSelector=_Sel,
+        SelectSelectorConfig=_Sel,
+        SelectSelectorMode=type("M", (), {"LIST": "list"}),
+        SelectOptionDict=dict,
+    )
+    sys.modules["homeassistant.helpers"].selector = sys.modules["homeassistant.helpers.selector"]
 
     class _Attr:
         def __getattr__(self, name):
@@ -64,3 +115,30 @@ if "homeassistant" not in sys.modules:
         utc_from_timestamp=lambda ts: datetime.fromtimestamp(ts, timezone.utc),
     )
     sys.modules["homeassistant.util"].dt = sys.modules["homeassistant.util.dt"]
+
+
+try:  # echtes voluptuous nutzen, sonst minimaler Ersatz (CI installiert es nicht zwingend)
+    import voluptuous  # noqa: F401
+except ImportError:  # pragma: no cover
+    class _Marker:
+        def __init__(self, schema, default=None, description=None):
+            self.schema, self.description = schema, description
+            self.default = (lambda: default) if default is not None else None
+
+        def __hash__(self):
+            return hash(self.schema)
+
+        def __eq__(self, other):
+            return getattr(other, "schema", other) == self.schema
+
+    class _Required(_Marker):
+        pass
+
+    class _Optional(_Marker):
+        pass
+
+    class _Schema:
+        def __init__(self, schema):
+            self.schema = schema
+
+    _module("voluptuous", Required=_Required, Optional=_Optional, Schema=_Schema)
