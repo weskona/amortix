@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0-beta.2] - 2026-12-10
+
+### Fixed
+- **"Error setting up entry … for amortix" after installing the beta.** Entries start concurrently and more than one tried to register the sidebar panel; Home Assistant rejected the second one with "Overwriting panel", which failed that entry's setup (e.g. *Gesamt*). Panel registration is now serialized with a lock, tolerates an already-registered panel and can never fail an entry's setup anymore (it only logs).
+
 ## [1.6.0-beta.1] - 2026-11-13
 
 ### Added

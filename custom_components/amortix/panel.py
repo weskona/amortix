@@ -5,6 +5,8 @@ ohne Home Assistant importierbar (und testbar) bleibt.
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 from datetime import timedelta
 from pathlib import Path
 
@@ -18,6 +20,8 @@ FRONTEND_DIR = Path(__file__).parent / "frontend"
 PANEL_FILE = FRONTEND_DIR / "amortix-panel.js"
 FONT_FILE = FRONTEND_DIR / "outfit.woff2"
 REFRESH_SECONDS = 60
+_LOCK = f"{DOMAIN}_panel_lock"
+_LOGGER = logging.getLogger(__name__)
 _FLAG = f"{DOMAIN}_panel_assets"      # Websocket + statische Datei (einmalig je Laufzeit)
 _PANEL_FLAG = f"{DOMAIN}_panel_active"  # Sidebar-Eintrag (kommt und geht mit den Eintraegen)
 
@@ -36,14 +40,28 @@ def summary(hass) -> dict:
 
 
 async def async_register_panel(hass) -> None:
-    """Panel und Websocket-Befehle registrieren (idempotent)."""
-    if hass.data.get(_PANEL_FLAG):
-        return
+    """Panel und Websocket-Befehle registrieren (idempotent, nebenlaeufigkeitssicher).
+
+    Mehrere Eintraege starten gleichzeitig; ohne Lock registrierten zwei davon das
+    Panel und Home Assistant lehnte den zweiten Eintrag mit "Overwriting panel" ab.
+    Ein Fehler hier darf nie das Einrichten eines Eintrags verhindern: das Panel
+    ist nur eine Zusatzansicht, die Sensoren muessen immer laufen.
+    """
+    lock = hass.data.setdefault(_LOCK, asyncio.Lock())
+    async with lock:
+        if hass.data.get(_PANEL_FLAG):
+            return
+        try:
+            await _async_register_panel_locked(hass)
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Amortix-Panel konnte nicht registriert werden")
+
+
+async def _async_register_panel_locked(hass) -> None:
     from homeassistant.components import panel_custom, websocket_api
 
     url = f"{STATIC_URL}/amortix-panel.js"
     if not hass.data.get(_FLAG):
-        hass.data[_FLAG] = True
         _register_websocket(hass, websocket_api)
         try:
             from homeassistant.components.http import StaticPathConfig
@@ -57,19 +75,24 @@ async def async_register_panel(hass) -> None:
         except ImportError:  # aeltere Home-Assistant-Versionen
             hass.http.register_static_path(url, str(PANEL_FILE), False)
             hass.http.register_static_path(f"{STATIC_URL}/outfit.woff2", str(FONT_FILE), True)
-    hass.data[_PANEL_FLAG] = True
+        hass.data[_FLAG] = True
 
     version = (await _manifest_version(hass)) or "0"
-    await panel_custom.async_register_panel(
-        hass,
-        webcomponent_name=PANEL_COMPONENT,
-        frontend_url_path=PANEL_URL_PATH,
-        module_url=f"{url}?v={version}",
-        sidebar_title="Amortix",
-        sidebar_icon="mdi:cash-clock",
-        require_admin=False,
-        config={},
-    )
+    try:
+        await panel_custom.async_register_panel(
+            hass,
+            webcomponent_name=PANEL_COMPONENT,
+            frontend_url_path=PANEL_URL_PATH,
+            module_url=f"{url}?v={version}",
+            sidebar_title="Amortix",
+            sidebar_icon="mdi:cash-clock",
+            require_admin=False,
+            config={},
+        )
+    except ValueError:
+        # Panel ist schon registriert (z. B. Rest nach einem Reload): ist gewollt.
+        _LOGGER.debug("Amortix-Panel war bereits registriert")
+    hass.data[_PANEL_FLAG] = True
 
 
 async def async_unregister_panel(hass) -> None:
